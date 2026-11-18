@@ -547,12 +547,16 @@
 
   // ---------- Tile (bookmark) ----------
   const tileRenders = new WeakMap();
-  async function buildTiles(card, folderId, recursive, app) {
+  function selectionIndexForRender() {
+    let index;
+    return () => (index ||= GG.api.bookmarks.getTree().then(GG.CardBookmarks.indexById));
+  }
+  async function buildTiles(card, folderId, recursive, app, selectionIndex) {
     const version = (tileRenders.get(card) || 0) + 1;
     tileRenders.set(card, version);
     let bookmarks = [];
     if (GG.CardBookmarks.isSelection(app)) {
-      try { bookmarks = GG.CardBookmarks.list(app, await GG.api.bookmarks.getTree()); } catch (e) { /* Keep card usable if loading fails. */ }
+      try { bookmarks = GG.CardBookmarks.listFromIndex(app, await selectionIndex()); } catch (e) { /* Keep card usable if loading fails. */ }
     } else {
       let list;
       try { list = await GG.api.bookmarks.getChildren(folderId); } catch (e) { list = []; }
@@ -651,33 +655,28 @@
     }
   }
 
-  // 书签增删改后，只刷新受影响的卡片（重新获取书签列表并重算紧凑）
-  async function refreshCardsForFolder(folderId) {
-    if (!folderId) return;
-    // 找出绑定该文件夹（或递归包含）的卡片
-    for (const app of state.apps) {
-      if (GG.CardBookmarks.isSelection(app)) {
-        const card = grid.querySelector(`.card[data-app-id="${CSS.escape(app.id)}"]`);
-        if (card) await buildTiles(card, null, false, app);
-        continue;
-      }
-      if (!app.folderId) continue;
-      const direct = app.folderId === folderId;
-      const recursiveHit = app.recursive && await isFolderInTree(folderId, app.folderId);
-      if (!direct && !recursiveHit) continue;
-      const card = document.querySelector(`.card[data-folder-id="${CSS.escape(app.folderId)}"]`);
-      if (!card) continue;
-      // 重新加载该卡片书签
-      await buildTiles(card, app.folderId, app.recursive, app);
-      applyExclusions(card, app);
-    }
-  }
-
-  function refreshSelectionCards() {
-    state.apps.filter(GG.CardBookmarks.isSelection).forEach((app) => {
-      const card = grid.querySelector(`.card[data-app-id="${CSS.escape(app.id)}"]`);
-      if (card) buildTiles(card, null, false, app);
-    });
+  const changedFolders = new Set();
+  let folderRefreshTimer = null;
+  function refreshCardsForFolder(folderId) {
+    if (folderId) changedFolders.add(folderId);
+    if (folderRefreshTimer !== null) return;
+    folderRefreshTimer = setTimeout(async () => {
+      folderRefreshTimer = null;
+      const folders = new Set(changedFolders);
+      changedFolders.clear();
+      const selectionIndex = selectionIndexForRender();
+      await Promise.all(state.apps.map(async app => {
+        const card = grid.querySelector('.card[data-app-id="' + CSS.escape(app.id) + '"]');
+        if (!card) return;
+        let affected = GG.CardBookmarks.isSelection(app) || folders.has(app.folderId);
+        if (!affected && app.recursive && app.folderId) {
+          for (const folder of folders) {
+            if (await isFolderInTree(folder, app.folderId)) { affected = true; break; }
+          }
+        }
+        if (affected) await buildTiles(card, app.folderId, app.recursive, app, selectionIndex);
+      }));
+    }, 16);
   }
 
   function hostOf(url) {
@@ -879,10 +878,11 @@
       colEls.push(c);
       grid.appendChild(c);
     }
+    const selectionIndex = selectionIndexForRender();
     // place each card into its assigned column
     buckets.forEach((list, colIdx) => {
       list.forEach((app) => {
-        const card = buildCardEl(app, tpl);
+        const card = buildCardEl(app, tpl, selectionIndex);
         if (cardDrag?.appId === app.id) card.classList.add('dragging');
         colEls[colIdx].appendChild(card);
       });
@@ -917,7 +917,7 @@
     if (dirty && !cardDrag) persist();
   }
 
-  function buildCardEl(app, tpl) {
+  function buildCardEl(app, tpl, selectionIndex) {
     const card = tpl.content.cloneNode(true).querySelector('.card');
     card.dataset.appId = app.id;
     card.dataset.folderId = app.folderId;
@@ -947,7 +947,7 @@
       ph.addEventListener('click', (e) => { e.stopPropagation(); openPicker(card, app); });
       body.appendChild(ph);
     } else {
-      buildTiles(card, app.folderId, app.recursive, app);
+      buildTiles(card, app.folderId, app.recursive, app, selectionIndex);
       applyExclusions(card, app);
     }
     setupCardResize(card, app);
@@ -2759,7 +2759,6 @@
     });
     // folder renamed elsewhere -> sync card title; 书签重命名 -> 同步卡片内书签项标题
     GG.api.bookmarks.onChanged.addListener((id, changeInfo) => {
-      refreshSelectionCards();
       if (changeInfo.url !== undefined) {
         GG.api.bookmarks.get(id).then((nodes) => {
           if (nodes[0]) return refreshCardsForFolder(nodes[0].parentId);
@@ -2770,6 +2769,7 @@
       // 1) 若是文件夹（某卡片绑定的 folderId）被重命名，同步卡片标题
       const app = state.apps.find((a) => a.folderId === id);
       if (app) {
+        refreshCardsForFolder(id);
         app.title = changeInfo.title;
         persist();
         const card = document.querySelector(`.card[data-folder-id="${CSS.escape(id)}"]`);

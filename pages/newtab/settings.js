@@ -579,119 +579,6 @@
     });
   }
 
-  // ---------- 书签快照 / 还原 ----------
-  // 导出时把整个书签树序列化进配置；导入时按路径重建并把卡片的 folderId 重新映射。
-  const PATH_SEP = '|||';
-  function indexBookmarkPaths(node, parentPath, pathToId, idToPath) {
-    (node.children || []).forEach((child) => {
-      if (child.type === 'folder') {
-        const p = parentPath.concat(child.title);
-        pathToId.set(p.join(PATH_SEP), child.id);
-        idToPath.set(child.id, p);
-        indexBookmarkPaths(child, p, pathToId, idToPath);
-      }
-    });
-  }
-  // 快照整个浏览器的书签树（menu/toolbar/unfiled 三个容器及其全部子孙），用于完整备份与还原。
-  // 快照整个浏览器的书签树（menu/toolbar/unfiled 三个容器及其全部子孙），用于完整备份与还原。
-  async function snapshotBookmarks() {
-    const roots = await GG.api.bookmarks.getTree();
-    const containers = (roots[0] && roots[0].children) || [];
-    const subs = [];
-    for (const c of containers) {
-      if (c.type !== 'folder') continue;
-      // 直接以容器本身作为子树根，导入时其 children 会被整体倒入用户选择的目标文件夹
-      subs.push({ node: c, containerId: c.id, path: [] });
-    }
-    return subs;
-  }
-  async function hasExistingBookmarks() {
-    const names = [];
-    for (const r of ['menu________', 'toolbar_____', 'unfiled_____']) {
-      try {
-        const kids = await GG.api.bookmarks.getChildren(r);
-        if (kids && kids.length) {
-          const rootName = r === 'toolbar_____' ? '书签栏' : '其他书签';
-          names.push(rootName);
-        }
-      } catch (e) { /* ignore */ }
-    }
-    return names;
-  }
-  // 重建导出的书签子树：将其内部内容（文件夹 + 书签）直接导入到用户选定的目标文件夹下，
-  // 不再额外包裹一层顶层文件夹，保留原有的内部子文件夹结构。返回 { newPathToId, idToPath }
-  // 解析真实的“书签栏”根文件夹 id（Chrome 根容器 id 是数字，不能硬编码 Firefox 的 'toolbar_____'）
-  async function resolveToolbarId() {
-    try {
-      const tree = await GG.api.bookmarks.getTree();
-      const containers = (tree[0] && tree[0].children) || [];
-      const byTitle = containers.find((c) => c.type === 'folder' && /书签栏|Bookmarks bar|Bookmarks Toolbar/i.test(c.title || ''));
-      if (byTitle) return byTitle.id;
-      const first = containers.find((c) => c.type === 'folder');
-      if (first) return first.id;
-    } catch (e) { /* ignore */ }
-    return '1';
-  }
-  async function recreateBookmarks(trees, targetParentId) {
-    const idToPath = new Map();
-    const oldPathToId = new Map();
-    (trees || []).forEach((sub) => {
-      indexBookmarkPaths(sub.node, [], oldPathToId, idToPath);
-    });
-
-    const root = targetParentId || await resolveToolbarId();
-    const newPathToId = new Map();
-    const bookmarkIdMap = new Map();
-
-    // 缓存父子关系，避免重复查询
-    const childrenCache = new Map();
-    async function getChildren(parentId) {
-      if (!childrenCache.has(parentId)) {
-        childrenCache.set(parentId, await GG.api.bookmarks.getChildren(parentId));
-      }
-      return childrenCache.get(parentId);
-    }
-    // 在同一个父文件夹下查找同名（含书签/文件夹）的现有节点，重复使用以避免重复
-    async function findExisting(parentId, node) {
-      const kids = await getChildren(parentId);
-      const title = node.title || node.url;
-      return kids.find((k) => {
-        if (node.type === 'folder') return k.type === 'folder' && k.title === node.title;
-        return k.type === 'bookmark' && k.title === (node.title || node.url) && k.url === node.url;
-      });
-    }
-
-    async function recreate(nodes, parentId, parentPath) {
-      for (const n of nodes) {
-        if (n.type === 'folder') {
-          let f = await findExisting(parentId, n);
-          if (!f) f = await GG.api.bookmarks.create({ title: n.title, parentId, type: 'folder' });
-          // 创建后失效父级缓存，确保后续 findExisting 能看到最新子节点（避免重复创建）
-          childrenCache.delete(parentId);
-          const p = parentPath.concat(n.title);
-          newPathToId.set(p.join(PATH_SEP), f.id);
-          if (n.children) await recreate(n.children, f.id, p);
-        } else if (n.type === 'bookmark' && n.url) {
-          let bookmark = await findExisting(parentId, n);
-          if (!bookmark) {
-            bookmark = await GG.api.bookmarks.create({ title: n.title || n.url, url: n.url, parentId });
-            // 创建后失效父级缓存，避免同文件夹内重复创建
-            childrenCache.delete(parentId);
-          }
-          if (n.id) bookmarkIdMap.set(n.id, bookmark.id);
-        }
-      }
-    }
-
-    for (const sub of (trees || [])) {
-      const node = sub.node;
-      if (!node) continue;
-      // 直接将顶层文件夹的内部内容导入到目标文件夹下，避免多包一层同名文件夹
-      await recreate(node.children || [], root, []);
-    }
-    return { newPathToId, idToPath, bookmarkIdMap };
-  }
-
   // 展示书签文件夹选择对话框，返回用户选定的文件夹 id（取消则返回 null）
   async function pickBookmarkFolder() {
     const tree = await GG.api.bookmarks.getTree();
@@ -718,7 +605,7 @@
         const opt = document.createElement('option');
         opt.value = o.id;
         opt.textContent = o.title;
-        if (o.id === 'toolbar_____') opt.selected = true;
+        if (o.id === '1' || o.id === 'toolbar_____') opt.selected = true;
         sel.appendChild(opt);
       }
       const tip = document.createElement('div');
@@ -775,19 +662,6 @@
 
     sel.value = settings.bookmarkImportFolder || '';
   }
-  // 根据旧 id 映射到新创建的文件夹 id（按路径匹配）
-  function remapFolderIds(apps, idToPath, newPathToId) {
-    const remap = {};
-    idToPath.forEach((path, oldId) => {
-      const newId = newPathToId.get(path.join(PATH_SEP));
-      if (newId) remap[oldId] = newId;
-    });
-    return (apps || []).map((a) => {
-      const nf = a.folderId && remap[a.folderId] ? remap[a.folderId] : a.folderId;
-      return Object.assign({}, a, { folderId: nf });
-    });
-  }
-
   // 根据 settings.backgroundStyle 同步背景风格按钮的选中状态
   function syncBgSegActive() {
     const seg = settings.backgroundStyle === 'preset' ? 'preset'
@@ -1239,11 +1113,14 @@
       settings.bookmarkImportFolder = $('#importFolderSelect').value || '';
       const activeTheme = document.querySelector('.theme-btn.active');
       if (activeTheme) settings.theme = activeTheme.dataset.theme;
-      settings.sync = readSync();
-      // 密码加密后存储（不落明文）
-      if (GG.Sync && GG.Sync.encryptPassword && settings.sync.password) {
-        settings.sync.password = await GG.Sync.encryptPassword(settings.sync.password);
+      const sync = readSync();
+      try {
+        if (sync.password) sync.password = await GG.Sync.encryptPassword(sync.password);
+      } catch (error) {
+        GG.toast.show(error.message, 'error');
+        return;
       }
+      settings.sync = sync;
       const activeDot = document.querySelector('#colors .color-dot.active');
       if (activeDot) settings.accentColor = activeDot.dataset.color;
       // 记录本地变更时间，供同步冲突判定；确保严格大于上次同步点，避免同毫秒误判
@@ -1277,44 +1154,7 @@
     // 导出配置为 JSON 文件（不含壁纸图片数据，但包含主页面卡片配置与全部书签）
     $('#btnExport').addEventListener('click', async () => {
       try {
-        const stored = await GG.api.storage.get(['apps', 'categories', 'orderByCat', 'activeCat', 'settings', 'pinned']);
-        const cfg = {
-          version: GG.VERSION,
-          settings: Object.assign({}, stored.settings || {})
-        };
-        // 自定义壁纸的图片数据不写入配置，避免体积膨胀：
-        // 本地上传的图片存于 IndexedDB（settings 仅存 blob: 引用），跨设备无法解析，一并剔除；
-        // 网络图片 URL 与内置预设引用予以保留（导入时不会覆盖当前壁纸，见下方导入逻辑）
-        const bg = cfg.settings.backgroundImage || '';
-        if (bg.startsWith('data:') || bg.startsWith(BLOB_PREFIX)) {
-          delete cfg.settings.backgroundImage;
-        }
-        cfg.apps = stored.apps || [];
-        if (cfg.apps.some(GG.CardBookmarks.isSelection)) {
-          cfg.apps = GG.CardBookmarks.snapshotApps(cfg.apps, await GG.api.bookmarks.getTree());
-        }
-        cfg.categories = stored.categories || [];
-        cfg.orderByCat = stored.orderByCat || {};
-        cfg.activeCat = stored.activeCat || null;
-        cfg.pinned = stored.pinned || [];
-        // 导出全部书签（整个浏览器书签树），并记录原始容器与完整路径
-        try {
-          const snaps = await snapshotBookmarks();
-          cfg.bookmarks = snaps.map((s) => ({
-            node: s.node,
-            containerId: s.containerId,
-            path: s.path
-          }));
-        } catch (e) {
-          cfg.bookmarks = null;
-        }
-        // 统计书签 / 文件夹数量，随配置一并导出，便于备份文件快速识别内容
-        if (GG.Sync && GG.Sync.countBookmarksInConfig) {
-          const stats = GG.Sync.countBookmarksInConfig(cfg);
-          cfg.bookmarkCount = stats.bookmarkCount;
-          cfg.folderCount = stats.folderCount;
-        }
-        cfg.exportedAt = Date.now();
+        const cfg = await GG.Sync.buildConfig();
         const json = JSON.stringify(cfg, null, 2);
         const filename = 'ggbookmark-config.json';
         const blob = new Blob([json], { type: 'application/json' });
@@ -1340,88 +1180,29 @@
       e.target.value = '';
       if (!file) return;
       try {
-        const text = await file.text();
-        const imported = JSON.parse(text);
-        if (!imported || typeof imported !== 'object') throw new Error('invalid');
-
-        // 读取当前壁纸，导入文件未携带壁纸时不覆盖
-        const current = await GG.api.storage.get('settings');
-        const currentBg = (current.settings || {}).backgroundImage || '';
-        // 保留已保存的“书签导入文件夹”，不被导入的配置覆盖（导入文件通常不含该字段）
-        const savedImportFolder = (current.settings || {}).bookmarkImportFolder || '';
-        const importedSettings = Object.assign({}, GG.DEFAULTS, imported.settings || {});
-        if (!imported.settings || !imported.settings.bookmarkImportFolder) {
-          importedSettings.bookmarkImportFolder = savedImportFolder;
-        }
-        if (!importedSettings.backgroundImage) importedSettings.backgroundImage = currentBg;
-
-        let apps = imported.apps || [];
-        let bookmarkIdMap = null;
-        let skipBookmarks = false;
-
-        // 导入书签：若会覆盖/新增已有书签，先提示用户备份
-        if (imported.bookmarks) {
-          const existing = await hasExistingBookmarks();
-          const existingHint = existing.length
-            ? ('\n\n当前已有书签的位置：' + existing.join('、'))
-            : '';
-          if (existing.length && !window.confirm('导入的配置包含书签，将重新创建书签（可能与现有书签重复）。\n强烈建议先到浏览器书签管理器备份现有书签，再继续导入。' + existingHint + '\n\n仍要继续导入书签吗？')) {
-            // 仅跳过书签重建，仍导入设置与卡片配置
-            skipBookmarks = true;
-            GG.toast.show('已跳过书签导入，仅导入设置与卡片', 'info');
+        const imported = GG.Sync.parseConfig(await file.text());
+        let target, includeBookmarks = !!imported.bookmarks;
+        if (includeBookmarks) {
+          const roots = (await GG.api.bookmarks.getTree())[0].children;
+          const existing = roots.filter(n => n.children?.length).map(n => n.title);
+          if (existing.length) {
+            includeBookmarks = window.confirm('将在现有书签中合并导入。当前已有书签的位置：' +
+              existing.join('、') + '。继续导入书签吗？取消将仅导入设置和卡片。');
           }
-          if (!skipBookmarks) {
-            try {
-              // 优先使用配置文件里记录的导入文件夹；其次用本地保存的设置；都没有才询问用户
-              let importFolder = importedSettings.bookmarkImportFolder
-                || (await GG.api.storage.get('settings')).settings?.bookmarkImportFolder
-                || '';
-              // 配置文件里的文件夹 id 可能来自其他设备，在本机未必存在，需校验
-              if (importFolder) {
-                try {
-                  await GG.api.bookmarks.getChildren(importFolder);
-                } catch (e) {
-                  importFolder = '';
-                }
-              }
-              const target = importFolder
-                ? importFolder
-                : await pickBookmarkFolder();
-              if (target == null) {
-                skipBookmarks = true;
-                GG.toast.show('已取消书签导入，仅导入设置与卡片', 'info');
-              } else {
-                const rebuilt = await recreateBookmarks(imported.bookmarks, target);
-                const { newPathToId, idToPath } = rebuilt;
-                bookmarkIdMap = rebuilt.bookmarkIdMap;
-                apps = remapFolderIds(apps, idToPath, newPathToId);
-              }
-            } catch (e) {
-              GG.toast.show('书签导入失败：' + (e && e.message ? e.message : '未知错误'), 'error');
-            }
+          if (includeBookmarks) {
+            const saved = (await GG.api.storage.get('settings')).settings?.bookmarkImportFolder;
+            if (saved && await GG.api.bookmarks.getChildren(saved).then(() => true, () => false)) target = saved;
+            else target = await pickBookmarkFolder();
+            includeBookmarks = !!target;
           }
         }
-
-        if (apps.some(GG.CardBookmarks.isSelection)) {
-          apps = GG.CardBookmarks.remapApps(apps, await GG.api.bookmarks.getTree(), bookmarkIdMap);
-        }
-        const toSave = {
-          settings: importedSettings,
-          apps: apps,
-          categories: imported.categories || [],
-          orderByCat: imported.orderByCat || {},
-          activeCat: imported.activeCat || null,
-          pinned: Array.isArray(imported.pinned) ? imported.pinned : []
-        };
-        await GG.api.storage.set(toSave);
-
-        settings = importedSettings;
-        load();
+        settings = await GG.Sync.applyConfig(imported, { target, includeBookmarks });
+        await load();
         // 通知主页面刷新卡片配置（若同时打开）
         GG.api.runtime.sendMessage({ type: 'gg-config-imported' }).catch(() => {});
-        GG.toast.show('已导入配置', 'success');
+        GG.toast.show(imported.bookmarks && !includeBookmarks ? '已导入设置与卡片，已跳过书签' : '已导入配置', 'success');
       } catch (err) {
-        GG.toast.show('导入失败：文件无效', 'error');
+        GG.toast.show('导入失败：' + err.message, 'error');
       }
     });
 
@@ -1435,7 +1216,7 @@
     }
 
     // 冲突 / 大幅变更确认弹窗：返回 'local'（保留本地上传）| 'remote'（下载远端）| null（取消）
-    function showConflictModal(info, isBigChange) {
+    function showConflictModal(info, isBigChange, allowUpload = true) {
       return new Promise((resolve) => {
         const overlay = document.createElement('div');
         overlay.className = 'gg-modal-overlay';
@@ -1470,7 +1251,7 @@
         const btnCancel = document.createElement('button');
         btnCancel.className = 'btn btn-ghost';
         btnCancel.textContent = '取消';
-        row.appendChild(btnLocal);
+        if (allowUpload) row.appendChild(btnLocal);
         row.appendChild(btnRemote);
         row.appendChild(btnCancel);
         box.appendChild(title);
@@ -1515,13 +1296,13 @@
           } else if (r.action === 'in-sync') {
             GG.toast.show('本地与远端已是最新，无需同步', 'info');
           } else if (r.action === 'conflict' || r.action === 'big-change') {
-            const choice = await showConflictModal(r.info, r.action === 'big-change');
+            const choice = await showConflictModal(r.info, r.action === 'big-change', settings.sync?.direction !== 'down');
             if (choice === 'local') {
-              const rr = await GG.Sync.resolveConflict('local');
+              const rr = await GG.Sync.resolveConflict('local', r.info.revision);
               if (GG.Sync.log) GG.Sync.log({ type: 'upload', source: '手动', target: 'webdav', filename, ok: true, msg: '冲突已解决：保留本地并上传' }).catch(() => {});
               GG.toast.show('已保留本地并上传（' + (rr.bookmarkCount != null ? rr.bookmarkCount + ' 个书签' : '') + '）', 'success');
             } else if (choice === 'remote') {
-              await GG.Sync.resolveConflict('remote');
+              await GG.Sync.resolveConflict('remote', r.info.revision);
               if (GG.Sync.log) GG.Sync.log({ type: 'download', source: '手动', target: 'webdav', filename, ok: true, msg: '冲突已解决：下载远端配置' }).catch(() => {});
               GG.toast.show('已下载远端配置并应用', 'success');
               await afterDownloaded();
@@ -1564,21 +1345,12 @@
       $('#btnSyncDownload').addEventListener('click', async () => {
         const filename = syncFilename();
         try {
-          // 先检查远端状态与变化幅度
-          let needConfirm = false;
-          let info = null;
-          try {
-            const st = await GG.Sync.checkStatus();
-            if (st && st.info && st.info.diff && st.info.diff.big) {
-              needConfirm = true;
-              info = st.info;
-            }
-          } catch (e) { /* 状态检查失败时仍按原逻辑直接下载 */ }
-          if (needConfirm) {
-            const choice = await showConflictModal(info, true);
+          const result = await GG.Sync.smartSync({ direction: 'down' });
+          if (result.action === 'big-change') {
+            const choice = await showConflictModal(result.info, true, false);
             if (choice !== 'remote') { GG.toast.show('已取消下载', 'info'); return; }
+            await GG.Sync.resolveConflict('remote', result.info.revision);
           }
-          await GG.Sync.download();
           if (GG.Sync.log) GG.Sync.log({ type: 'download', source: '手动', target: 'webdav', filename, ok: true, msg: '下载并应用成功' }).catch(() => {});
           GG.toast.show('已从服务器下载并应用', 'success');
           await afterDownloaded();
@@ -1613,12 +1385,12 @@
           if (st.status === 'conflict') {
             const choice = await showConflictModal(st.info, false);
             if (choice === 'local') {
-              await GG.Sync.resolveConflict('local');
+              await GG.Sync.resolveConflict('local', st.info.revision);
               GG.toast.show('已保留本地并上传', 'success');
               el.className = 'v'; el.textContent = '已解决（本地已上传）';
               renderSyncLogs(); refreshSyncStatus();
             } else if (choice === 'remote') {
-              await GG.Sync.resolveConflict('remote');
+              await GG.Sync.resolveConflict('remote', st.info.revision);
               GG.toast.show('已下载远端配置并应用', 'success');
               await afterDownloaded();
               renderSyncLogs(); refreshSyncStatus();
@@ -1660,7 +1432,7 @@
             btn.addEventListener('click', async () => {
               try {
                 const cfgData = await GG.Sync.downloadVersion(null, v.name);
-                const applied = await GG.Sync.applyConfig(cfgData);
+                await GG.Sync.applyConfig(cfgData, { includeBookmarks: settings.sync?.syncBookmarks !== false });
                 if (GG.Sync.log) GG.Sync.log({ type: 'download', source: '版本恢复', target: 'webdav', filename: v.name, ok: true, msg: '已恢复历史版本' }).catch(() => {});
                 GG.toast.show('已恢复版本：' + v.name, 'success');
                 await afterDownloaded();

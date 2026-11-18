@@ -36,7 +36,7 @@ function setup(tree = initialTree()) {
       }
     }
   } };
-  const context = vm.createContext({ window: { GG }, console });
+  const context = vm.createContext({ window: { GG }, console, navigator: { locks: { request: (_name, run) => run() } } });
   vm.runInContext(read('card-bookmarks.js'), context);
   vm.runInContext(read('sync.js'), context);
   return { GG, tree, stored, writes, cards: GG.CardBookmarks };

@@ -175,8 +175,7 @@ GG.FAVICON_TIMEOUT = 20000; // ms; 图标加载超过该时间仍未成功则放
 // 避免大量站点的 base64 图片把配额写满，导致 chrome.storage 所有写入失败（kQuotaBytes quota exceeded）。
 const FAV_CACHE_MAX_BYTES = 3 * 1024 * 1024;      // 持久化缓存总量上限（3MB）
 const FAV_CACHE_MAX_ITEM_BYTES = 80 * 1024;       // 单图大小上限：超过则只进内存缓存，不写持久化（防单张大图占满配额）
-// 持久化键的淘汰顺序（写入先后），超限时优先淘汰最旧键
-const favOrder = [];
+const FAV_INDEX_KEY = 'faviconCacheIndex';
 
 // 用「来源 + 网站主机名」作为缓存键，避免同一站点多个 URL 重复缓存图标
 function favKey(source, url) {
@@ -198,63 +197,41 @@ async function favLoadFromStorage(key) {
   }
 }
 
-// 记录/更新某个持久化键的写入顺序（LRU：最近写入排最后，淘汰时从最前删）
-function favTouchOrder(key) {
-  const i = favOrder.indexOf(key);
-  if (i >= 0) favOrder.splice(i, 1);
-  favOrder.push(key);
+// Old releases stored the images without an index. Scan those values once
+// and carry the write order and sizes across tabs and browser restarts.
+async function favEntries() {
+  const index = (await favStorage.get(FAV_INDEX_KEY))[FAV_INDEX_KEY];
+  if (Array.isArray(index) && index.every(entry => Array.isArray(entry) &&
+    typeof entry[0] === 'string' && entry[0].startsWith(FAV_CACHE_PREFIX) &&
+    Number.isSafeInteger(entry[1]) && entry[1] > 0)) return index;
+  const all = await favStorage.get(null);
+  return Object.entries(all).filter(([key, value]) =>
+    key.startsWith(FAV_CACHE_PREFIX) && typeof value === 'string'
+  ).map(([key, value]) => [key, key.length + value.length + 2]);
 }
 
-// 淘汰持久化 favicon 缓存，直到总大小不超过上限。只删最旧的键，不影响当前正在写入的 key。
-async function favEvict(activeKey) {
-  if (!favStorage) return;
-  try {
-    const all = await favStorage.get(null);
-    const total = (all && Object.keys(all)) || [];
-    let sum = 0;
-    const sizes = new Map();
-    for (const k of total) {
-      if (k.startsWith(FAV_CACHE_PREFIX)) {
-        const s = (all[k] && all[k].length) || 0;
-        sizes.set(k, s);
-        sum += s;
-      }
-    }
-    if (sum <= FAV_CACHE_MAX_BYTES) return;
-    // 按写入顺序最旧优先淘汰，直到降到上限以内；当前正在写入的 key 保护不删
-    for (const k of favOrder) {
-      if (sum <= FAV_CACHE_MAX_BYTES) break;
-      if (k === activeKey) continue;
-      if (sizes.has(k)) {
-        await favStorage.remove(k);
-        favMemCache.delete(k);
-        sum -= sizes.get(k);
-      }
-    }
-  } catch (e) { /* 清理失败忽略，不影响主流程 */ }
-}
-
-// 把获取到的图片数据写入两级缓存（若仍处于该来源/该 key 有效）。
-// 单图超过大小上限时只进内存缓存（本次会话可见），不写持久化，避免大图占满配额。
 async function favStore(key, dataURL) {
   favMemCache.set(key, dataURL);
-  if (!favStorage) return;
-  if (typeof dataURL === 'string' && dataURL.length > FAV_CACHE_MAX_ITEM_BYTES) return;
-  favTouchOrder(key);
+  if (!favStorage || dataURL.length > FAV_CACHE_MAX_ITEM_BYTES) return;
   try {
-    await favStorage.set({ [key]: dataURL });
-    await favEvict(key);
-  } catch (e) {
-    // 写入失败（可能配额临时紧张）：清除最旧项后重试一次
-    try {
-      const all = await favStorage.get(null);
-      const keys = Object.keys(all).filter((k) => k.startsWith(FAV_CACHE_PREFIX) && k !== key);
-      keys.sort((a, b) => favOrder.indexOf(a) - favOrder.indexOf(b));
-      const drop = keys.slice(0, Math.max(1, Math.ceil(keys.length / 5)));
-      await favStorage.remove(drop);
-      await favStorage.set({ [key]: dataURL });
-    } catch (e2) { /* 重试仍失败则忽略，仅保持内存缓存 */ }
-  }
+    await navigator.locks.request('gg-favicon-cache', async () => {
+      const entries = (await favEntries()).filter(([storedKey]) => storedKey !== key);
+      entries.push([key, key.length + dataURL.length + 2]);
+      let total = entries.reduce((sum, entry) => sum + entry[1], 0);
+      const drop = [];
+      let first = 0;
+      while (total > FAV_CACHE_MAX_BYTES) {
+        const [oldKey, size] = entries[first++];
+        total -= size;
+        drop.push(oldKey);
+      }
+      if (drop.length) {
+        await favStorage.remove(drop);
+        drop.forEach(oldKey => favMemCache.delete(oldKey));
+      }
+      await favStorage.set({ [key]: dataURL, [FAV_INDEX_KEY]: entries.slice(first) });
+    });
+  } catch (error) { /* Settings and bookmarks take priority over an optional image cache. */ }
 }
 
 // 下载图片并转成 data URL（需要扩展的 <all_urls> 跨域权限）

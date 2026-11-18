@@ -610,41 +610,44 @@
     const ids = Array.from(p.selection);
     if (!ids.length) return;
     if (!confirm(`确定删除选中的 ${ids.length} 项？此操作会删除书签。`)) return;
-    const captured = {};
-    for (const id of ids) captured[id] = await captureNode(id);
-    let del = 0;
-    await Promise.all(ids.map((id) => GG.api.bookmarks.removeTree(id).then(() => { del++; }, () => {})));
-    if (del) { pushHistory({ type: 'delete', captured }); GG.toast.show(`已删除 ${del} 项`, 'success'); p.selection.clear(); refresh(); }
+    await deleteBookmarks(ids, p);
   }
 
-  // 递归捕获一个节点的完整信息（含所有层级子项），用于撤销恢复
-  async function captureNode(id) {
-    const arr = await GG.api.bookmarks.get(id).catch(() => []);
-    if (!arr[0]) return null;
-    const node = arr[0];
-    let children = null;
-    if (node.type === 'folder') {
-      const kids = await GG.api.bookmarks.getChildren(id);
-      children = [];
-      for (const k of kids) children.push(await captureNode(k.id));
+  async function deleteBookmarks(ids, panel) {
+    // Capture every original index before deleting the first sibling.
+    const snapshots = await Promise.allSettled(ids.map(id => GG.api.bookmarks.getSubTree(id)));
+    const captured = [];
+    let failures = 0;
+    for (const result of snapshots) {
+      const node = result.status === 'fulfilled' && result.value[0];
+      if (!node) { failures++; continue; }
+      try {
+        if (node.type === 'folder') await GG.api.bookmarks.removeTree(node.id);
+        else await GG.api.bookmarks.remove(node.id);
+        captured.push(node);
+        panel?.selection.delete(node.id);
+      } catch (error) { failures++; }
     }
-    return { parentId: node.parentId, title: node.title, url: node.url, type: node.type, index: node.index, children };
+    if (captured.length) {
+      captured.sort((a, b) => a.index - b.index);
+      pushHistory({ type: 'delete', captured });
+    }
+    const message = '已删除 ' + captured.length + ' 项' + (failures ? '，' + failures + ' 项未删除' : '');
+    GG.toast.show(message, failures ? 'error' : 'success');
+    await refresh();
+    updateToolbar();
   }
-  // 递归恢复一个被删除的节点（含所有层级子项）
-  async function restoreNode(data) {
-    if (!data) return;
-    if (data.type === 'bookmark') {
-      await GG.api.bookmarks.create({ parentId: data.parentId, title: data.title, url: data.url }).catch(() => {});
-      return;
-    }
-    const created = await GG.api.bookmarks.create({ parentId: data.parentId, title: data.title }).catch(() => {});
-    if (created) {
-      for (const child of (data.children || [])) {
-        if (child.type === 'bookmark') {
-          await GG.api.bookmarks.create({ parentId: created.id, title: child.title, url: child.url }).catch(() => {});
-        } else {
-          await restoreNode(Object.assign({}, child, { parentId: created.id }));
-        }
+
+  async function restoreDeleted(pending) {
+    // Remove only restored nodes from the queue so a retry can resume.
+    while (pending.length) {
+      const node = pending[0];
+      const data = { parentId: node.parentId, title: node.title, index: node.index };
+      if (node.url) data.url = node.url;
+      const restored = await GG.api.bookmarks.create(data);
+      pending.shift();
+      if (node.children?.length) {
+        for (const child of node.children) pending.push({ ...child, parentId: restored.id });
       }
     }
   }
@@ -678,7 +681,7 @@
       { label: '新建并列面板', ic: 'panelSide', fn: () => addPanel(node.id) },
       { label: '在此新建文件夹', ic: 'folder', fn: () => newFolder(node.id) },
       { label: '重命名', ic: 'settings', fn: () => renameFolder(node) },
-      { label: '删除文件夹', ic: 'trash', fn: () => deleteFolder(node), danger: true }
+      { label: '删除文件夹', ic: 'trash', fn: () => deleteItem(node), danger: true }
     ];
     items.forEach((it) => {
       const b = document.createElement('button');
@@ -759,29 +762,10 @@
   }
 
   async function deleteItem(node) {
-    if (node.type === 'folder') {
-      if (!confirm(`确定删除文件夹“${node.title}”及其所有内容？`)) return;
-      const captured = await captureNode(node.id);
-      await GG.api.bookmarks.removeTree(node.id).catch(() => {});
-      pushHistory({ type: 'deleteFolder', captured: captured });
-      GG.toast.show('已删除文件夹', 'success');
-    } else {
-      if (!confirm(`确定删除书签“${node.title || node.url}”？`)) return;
-      const captured = await captureNode(node.id);
-      await GG.api.bookmarks.remove(node.id).catch(() => {});
-      pushHistory({ type: 'delete', captured: { [node.id]: captured } });
-      GG.toast.show('已删除', 'success');
+    const name = node.type === 'folder' ? '文件夹及其内容' : '书签';
+    if (confirm('确定删除' + name + '“' + (node.title || node.url) + '”？')) {
+      await deleteBookmarks([node.id], activePanel());
     }
-    refresh();
-  }
-
-  async function deleteFolder(node) {
-    if (!confirm(`确定删除文件夹“${node.title}”及其所有内容？`)) return;
-    const captured = await captureNode(node.id);
-    await GG.api.bookmarks.removeTree(node.id).catch(() => {});
-    pushHistory({ type: 'deleteFolder', captured: captured });
-    GG.toast.show('已删除文件夹', 'success');
-    refresh();
   }
 
   function closeMenuOnOutside(menu) {
@@ -799,11 +783,19 @@
   async function undo() {
     const entry = history.pop();
     if (!entry) return;
-    if (entry.type === 'delete') { for (const id of Object.keys(entry.captured)) await restoreNode(entry.captured[id]); GG.toast.show('已撤销删除', 'success'); refresh(); }
+    if (entry.type === 'delete') {
+      try {
+        await restoreDeleted(entry.captured);
+        GG.toast.show('已撤销删除', 'success');
+      } catch (error) {
+        pushHistory(entry);
+        GG.toast.show('部分书签尚未恢复，可再次撤销：' + error.message, 'error');
+      }
+      await refresh();
+    }
     else if (entry.type === 'move') { for (const id of Object.keys(entry.prev)) await GG.api.bookmarks.move(id, { parentId: entry.prev[id] }).catch(() => {}); GG.toast.show('已撤销移动', 'success'); refresh(); }
     else if (entry.type === 'reorder') { await applyOrderSilent(entry.folderId, entry.prev); GG.toast.show('已撤销排序', 'success'); refresh(); }
     else if (entry.type === 'rename') { await GG.api.bookmarks.update(entry.id, { title: entry.was }).catch(() => {}); renderFolderTree(); refresh(); }
-    else if (entry.type === 'deleteFolder') { await restoreNode(entry.captured); GG.toast.show('已撤销删除文件夹', 'success'); refresh(); }
     updateToolbar();
   }
   async function applyOrderSilent(folderId, order) {
