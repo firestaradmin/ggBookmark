@@ -14,7 +14,7 @@ body {
 .scroll {
   position: relative;
   z-index: 1;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   height: auto;
   overflow-y: auto;
@@ -45,6 +45,7 @@ body {
   z-index: 40;
   margin: 10px 14px 0;
   height: var(--topbar-h);
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: auto minmax(280px, 1fr) minmax(420px, 720px) minmax(280px, 1fr);
   gap: 20px;
