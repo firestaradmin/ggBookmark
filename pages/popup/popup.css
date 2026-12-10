@@ -1,4 +1,5 @@
 :root {
+  --accent-2: color-mix(in srgb, var(--accent) 82%, #000);
   --p-bg: #0f1626;
   --p-surface: rgba(255, 255, 255, 0.044);
   --p-surface-2: rgba(255, 255, 255, 0.072);
@@ -13,6 +14,7 @@
   --p-accent-border: color-mix(in srgb, var(--accent) 52%, transparent);
   --p-accent-text: color-mix(in srgb, var(--accent) 62%, #ffffff);
   --p-mark-bg: color-mix(in srgb, var(--accent) 28%, transparent);
+  --p-hint: #8f9eb8;
   --p-success: #45d19b;
   --p-warning: #e8b966;
   --p-danger: #f27676;
@@ -33,9 +35,21 @@ html[data-theme="light"] {
   --p-accent-border: color-mix(in srgb, var(--accent) 52%, transparent);
   --p-accent-text: color-mix(in srgb, var(--accent) 82%, #000000);
   --p-mark-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+  --p-hint: #5b6b8c;
   --p-success: #0d9468;
   --p-warning: #b7791f;
-  --p-danger: #dc2626;
+  --p-danger: #b91c1c;
+}
+
+/* Popup-scoped monochrome primary button with fallback for older Chromium */
+.btn.primary {
+  background: var(--accent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 100%, #fff 8%), color-mix(in srgb, var(--accent) 82%, #000));
+  border: 1px solid var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 72%, #fff 16%);
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 34%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 html, body {
@@ -1189,7 +1203,7 @@ mark.hl {
 
 .kbd-hints {
   font-size: 10.5px;
-  color: var(--text-faint);
+  color: var(--p-hint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1243,9 +1257,16 @@ html[data-theme="dark"] .card-choice select option {
   border-radius: 9px;
   font-size: 12px;
   font-weight: 500;
-  border-color: color-mix(in srgb, var(--p-danger) 35%, transparent);
-  background: color-mix(in srgb, var(--p-danger) 8%, transparent);
+  border-color: color-mix(in srgb, var(--p-danger) 40%, transparent);
+  background: color-mix(in srgb, var(--p-danger) 10%, transparent);
   color: var(--p-danger);
+}
+
+html[data-theme="light"] .remove-btn {
+  border-color: color-mix(in srgb, var(--p-danger) 50%, transparent);
+  background: color-mix(in srgb, var(--p-danger) 8%, #ffffff);
+  color: var(--p-danger);
+  font-weight: 600;
 }
 
 .remove-btn:hover:not(:disabled) {

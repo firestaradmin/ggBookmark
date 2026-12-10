@@ -118,6 +118,11 @@ class FakeElement extends FakeNode {
     this.dispatchEvent({ type: 'dblclick', target: this });
   }
   focus() { this.ownerDocument.activeElement = this; }
+  blur() {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
+  }
   select() {}
   scrollIntoView() {}
   requestSubmit() {
@@ -498,6 +503,18 @@ test('inline new folder keeps folder list visible and selects newly created fold
   assert.equal(writes.some((w) => w.method === 'create' && w.title === 'API 文档' && w.parentId === '101'), true);
   assert.equal(doc.querySelector('#newFolderPanel').classList.contains('hidden'), true);
   assert.equal(doc.querySelector('#destPath').textContent, '书签栏 › AI › Agent 工具 › API 文档');
+  assert.equal(doc.querySelector('#status').textContent, '已创建并选中「API 文档」');
+
+  // Reusing an existing sibling folder name distinguishes the status message
+  const aiRow = doc.querySelectorAll('#leftList .l-row').find((r) => r.textContent.includes('AI'));
+  aiRow.click();
+  doc.querySelector('#toggleNewFolder').click();
+  nameInput.value = 'Prompt 工程';
+  doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: nameInput });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(doc.querySelector('#destPath').textContent, '书签栏 › AI › Prompt 工程');
+  assert.equal(doc.querySelector('#status').textContent, '已存在同名文件夹，已选中「Prompt 工程」');
 });
 
 test('existing bookmark detection supports moving and two-step removal', async () => {
@@ -607,7 +624,20 @@ test('keyboard workflow: / focuses search, arrows navigate Miller panes and dril
   assert.equal(isClosed(), false);
   assert.equal(doc.querySelector('#destPath').textContent, '书签栏 › AI › Agent 工具');
 
+  // Esc inside title or URL input blurs first instead of closing the popup
+  const titleInput = doc.querySelector('#bookmarkTitle');
+  titleInput.focus();
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: titleInput });
+  assert.equal(isClosed(), false);
+  assert.equal(doc.activeElement, doc.body);
+
+  const urlInput = doc.querySelector('#bookmarkUrl');
+  urlInput.focus();
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: urlInput });
+  assert.equal(isClosed(), false);
+  assert.equal(doc.activeElement, doc.body);
+
   // Next Esc closes the popup
-  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: search });
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.body });
   assert.equal(isClosed(), true);
 });

@@ -920,6 +920,7 @@
     setStatus('');
     try {
       const folder = await GG.QuickBookmark.createFolder(parentId, $('#newFolderName').value);
+      const existed = byId.has(folder.id);
       await loadFolders();
       selectedId = folder.id;
       syncLeftForFolder(folder.id);
@@ -927,7 +928,7 @@
       $('#newFolderName').value = '';
       $('#newFolderPanel').classList.add('hidden');
       renderAll({ scroll: true });
-      setStatus('已创建并选中「' + folder.title + '」', 'success');
+      setStatus((existed ? '已存在同名文件夹，已选中「' : '已创建并选中「') + folder.title + '」', 'success');
       created = true;
     } catch (error) {
       setStatus(error.message || '新建失败，请重试。', 'error');
@@ -1032,6 +1033,10 @@
       event.preventDefault();
       if (confirmingRemove) {
         resetRemoveConfirm();
+        return;
+      }
+      if (target === $('#bookmarkTitle') || target === $('#bookmarkUrl')) {
+        target.blur();
         return;
       }
       if (isCreatingFolder()) {
