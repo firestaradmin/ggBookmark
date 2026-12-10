@@ -15,7 +15,7 @@
   --text-dim: #9aa7c4;
   --text-faint: #64708f;
   --accent: #4f7cff;
-  --accent-2: #7a5bff;
+  --accent-2: color-mix(in srgb, var(--accent) 82%, #000);
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   --radius: 16px;
   --bg-image: '';
@@ -226,10 +226,10 @@ html[data-theme="light"] .searchwrap input::placeholder { color: #8a97b3; }
 .btn:hover { background: var(--glass-strong); border-color: rgba(255,255,255,.25); }
 .btn:active { transform: translateY(1px); }
 .btn.primary {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  border: 1px solid transparent;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 100%, #fff 8%), color-mix(in srgb, var(--accent) 82%, #000));
+  border: 1px solid color-mix(in srgb, var(--accent) 72%, #fff 16%);
   color: #fff;
-  box-shadow: 0 6px 18px rgba(79, 124, 255, 0.35);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 34%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.danger { color: #ff7a7a; }

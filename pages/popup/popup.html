@@ -8,35 +8,120 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header>
-    <div class="brand"><img src="../../icons/GGBookmark32.png" alt=""><div><h1 id="panelTitle">收藏当前网页</h1><p>浏览文件夹或直接搜索，回车保存</p></div></div>
-    <button type="button" class="btn" id="openHome" title="打开起始页">起始页 ↗</button>
-  </header>
-  <form id="bookmarkForm">
-    <div class="page-fields">
-      <div><label for="bookmarkTitle">名称</label><input id="bookmarkTitle" type="text" placeholder="网页名称" autocomplete="off"></div>
-      <div><label for="bookmarkUrl">网址</label><input id="bookmarkUrl" type="text" placeholder="https://example.com" required autocomplete="off" spellcheck="false"></div>
-    </div>
-    <p class="existing hidden" id="existingHint"></p>
-    <section class="destination" aria-label="保存文件夹">
-      <div class="section-head"><h2>选择文件夹</h2><div class="folder-actions"><button type="button" class="btn hidden" id="locateExisting">定位已收藏</button><button type="button" class="btn" id="toggleNewFolder" aria-expanded="false" disabled>＋ 新建文件夹</button></div></div>
-      <div class="selected-folder" id="selectedFolder">正在读取文件夹…</div>
-      <div class="new-folder hidden" id="newFolderPanel">
-        <label for="newFolderName">在所选文件夹内新建</label>
-        <div><input id="newFolderName" placeholder="新文件夹名称" autocomplete="off"><button type="button" class="btn" id="createFolder">创建并选中</button></div>
+  <form id="bookmarkForm" class="popup-shell" novalidate>
+    <header class="p-top">
+      <div class="p-brand" aria-hidden="true">
+        <img src="../../icons/GGBookmark32.png" alt="">
       </div>
-      <input id="folderSearch" type="search" placeholder="搜索文件夹名称或完整路径…" autocomplete="off" aria-label="搜索保存文件夹" aria-controls="folderList" aria-expanded="true" aria-haspopup="tree" role="combobox" aria-autocomplete="list">
-      <div id="recentFolders" class="recent-folders hidden" aria-label="最近使用的文件夹"></div>
-      <div id="folderList" class="folder-list" role="tree" aria-label="文件夹树"></div>
-      <p class="list-hint" id="folderHint">←→ 展开 / 收起 · ↑↓ 选择 · Enter 保存</p>
-    </section>
-    <div class="card-choice hidden" id="cardChoice">
-      <label for="targetCard">同时加入自选卡片</label>
-      <select id="targetCard"><option value="">仅保存到浏览器书签</option></select>
+      <div class="page-card">
+        <div class="site-fav" aria-hidden="true">
+          <img id="siteFavicon" class="hidden" alt="">
+          <svg id="siteFavFallback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>
+          </svg>
+        </div>
+        <div class="page-fields">
+          <div class="field-row">
+            <label for="bookmarkTitle">名称</label>
+            <input id="bookmarkTitle" type="text" placeholder="网页名称" autocomplete="off">
+            <span id="existingBadge" class="existing-badge hidden">✓ 已收藏</span>
+          </div>
+          <div class="field-row">
+            <label for="bookmarkUrl">网址</label>
+            <input id="bookmarkUrl" type="text" placeholder="https://example.com" required autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+      </div>
+      <button type="button" class="btn home-btn" id="openHome" title="打开起始页">起始页 ↗</button>
+    </header>
+
+    <div id="existingBanner" class="existing-banner hidden" role="note">
+      <div class="existing-banner-text">
+        <svg class="existing-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+        <span id="existingHint"></span>
+      </div>
+      <button type="button" class="locate-btn" id="locateExisting">定位原位置</button>
     </div>
-    <p class="status" id="status" role="status" aria-live="polite"></p>
-    <footer><span>保存为 Chrome 原生书签</span><button type="submit" class="btn primary" id="saveBookmark" disabled>保存书签 ↵</button></footer>
+
+    <div class="p-toolbar">
+      <div class="search-line">
+        <div class="search-box" id="searchBox">
+          <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input id="folderSearch" type="search" placeholder="搜索文件夹名称或路径，回车直接保存…" autocomplete="off" aria-label="搜索保存文件夹">
+          <span id="searchCount" class="search-count-tag hidden"></span>
+          <button type="button" id="clearSearch" class="search-clear hidden" aria-label="清空搜索" title="清空搜索 (Esc)">×</button>
+          <kbd id="searchKbd" class="kbd-mini" aria-hidden="true">/</kbd>
+        </div>
+        <button type="button" class="btn new-folder-btn" id="toggleNewFolder" aria-expanded="false" disabled>+ 新建文件夹</button>
+      </div>
+      <div id="recentFolders" class="recents-row hidden" aria-label="最近使用的文件夹"></div>
+    </div>
+
+    <div class="inline-create hidden" id="newFolderPanel" role="region" aria-label="新建文件夹">
+      <span id="newFolderTarget" class="inline-create-tag"></span>
+      <input id="newFolderName" class="inline-create-input" type="text" placeholder="输入新文件夹名称…" autocomplete="off" aria-label="新文件夹名称">
+      <button type="button" class="btn primary inline-create-ok" id="createFolder">创建并选中</button>
+      <button type="button" class="inline-create-cancel" id="cancelNewFolder">取消</button>
+    </div>
+
+    <section class="workspace" aria-label="保存文件夹">
+      <div id="millerBody" class="miller-body">
+        <div class="miller-left" id="millerLeft">
+          <button type="button" id="leftRootHead" class="pane-subhead pane-root-btn hidden"></button>
+          <div id="leftPlainHead" class="pane-subhead">
+            <span>书签分类</span>
+            <span id="leftTotalCount" class="pane-count"></span>
+          </div>
+          <div id="leftList" class="left-list" role="listbox" aria-label="顶层书签分类"></div>
+        </div>
+        <div class="miller-right" id="millerRight">
+          <div class="right-head">
+            <nav id="rightBreadcrumb" class="right-crumb" aria-label="当前目录层级"></nav>
+            <button type="button" id="saveHerePill" class="save-here-pill"></button>
+          </div>
+          <div id="rightGrid" class="sub-grid" role="listbox" aria-label="子文件夹列表"></div>
+        </div>
+      </div>
+
+      <div id="searchBody" class="search-results-body hidden">
+        <div class="pane-subhead">
+          <span id="searchHeaderLabel">搜索结果（按最近使用优先排序）</span>
+          <span class="subhead-tip">↑↓ 切换 · Enter 直接保存</span>
+        </div>
+        <div id="searchList" class="sr-list" role="listbox" aria-label="文件夹搜索结果"></div>
+      </div>
+    </section>
+
+    <footer class="p-footer">
+      <div class="footer-left">
+        <div class="dest-line">
+          <span id="destPrefix" class="dest-prefix">存入</span>
+          <div id="destPath" class="dest-path" title="">正在读取文件夹…</div>
+        </div>
+        <div class="footer-sub">
+          <span class="status hidden" id="status" role="status" aria-live="polite"></span>
+          <span class="kbd-hints" id="folderHint">↑↓←→ 导航 · / 搜索 · Enter 保存 · Esc 关闭</span>
+        </div>
+      </div>
+      <div class="footer-actions">
+        <div class="card-choice hidden" id="cardChoice">
+          <select id="targetCard" aria-label="同时加入自选卡片" title="同时加入自选卡片">
+            <option value="">自选卡片</option>
+          </select>
+        </div>
+        <button type="button" class="btn danger remove-btn hidden" id="removeBookmark">移除</button>
+        <button type="submit" class="btn primary save-btn" id="saveBookmark" disabled>保存书签 ↵</button>
+      </div>
+    </footer>
   </form>
+
   <script src="../../lib/browser.js"></script>
   <script src="../../lib/store.js"></script>
   <script src="../../lib/card-bookmarks.js"></script>

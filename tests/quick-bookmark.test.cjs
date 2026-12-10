@@ -50,6 +50,12 @@ function setup() {
         nodes().find((n) => n.id === data.parentId).children.push(node);
         node.parentId = data.parentId;
         return copy(node);
+      },
+      remove: async (id) => {
+        writes.push({ method: 'remove', id });
+        const node = nodes().find((n) => n.id === id);
+        const parent = nodes().find((n) => n.id === node.parentId);
+        parent.children = parent.children.filter((n) => n.id !== id);
       }
     },
     storage: {
@@ -213,4 +219,33 @@ test('creating a folder reuses a sibling with the same name and rejects read-onl
   await assert.rejects(model.createFolder('3', '新分类'));
   await assert.rejects(model.createFolder('20', ' '));
   assert.equal(writes.length, 1);
+});
+
+test('removing a bookmark deletes the native node and cleans selection card references', async () => {
+  const { model, tree, stored, writes } = setup();
+  stored.apps[0].bookmarkRefs = [
+    { id: '100', title: '旧标题', url: 'https://example.com/' },
+    { id: '999', title: '保留项', url: 'https://keep.example/' }
+  ];
+  const result = await model.remove('100');
+  assert.equal(result.removed, true);
+  assert.equal(result.warnings.length, 0);
+  assert.deepEqual(writes, [{ method: 'remove', id: '100' }]);
+  assert.equal(tree[0].children[0].children[0].children.length, 0);
+  assert.deepEqual(stored.apps[0].bookmarkRefs.map((r) => r.id), ['999']);
+});
+
+test('removing a bookmark rejects read-only or missing entries and warns on card cleanup failure', async () => {
+  const { model, tree, stored, writes, failStorage } = setup();
+  tree[0].children[2].children[0].children.push({ id: '300', parentId: '30', title: '组织网页', url: 'https://managed.example/' });
+  await assert.rejects(model.remove('300'), /只读/);
+  await assert.rejects(model.remove('nonexistent'), /不存在/);
+  assert.equal(writes.length, 0);
+
+  stored.apps[0].bookmarkRefs = [{ id: '100', title: '旧标题', url: 'https://example.com/' }];
+  failStorage('apps');
+  const res = await model.remove('100');
+  assert.equal(res.removed, true);
+  assert.equal(res.warnings.length, 1);
+  assert.match(res.warnings[0], /书签已移除/);
 });
