@@ -16,13 +16,13 @@ function tree(count) {
   return [folder('0', '', [folder('1', 'Bookmarks bar', leaves)])];
 }
 
-function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200 } = {}) {
+function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200, initialTag = '"v2"', rejectConditionalPut = false } = {}) {
   const roots = tree(local);
   const bar = roots[0].children[0];
   const stored = { settings: { sync: { server: 'https://dav.invalid', filename: 'main.json', ...options } }, apps: [] };
   const requests = [];
   let remoteConfig = { version: '1.8.2', settings: {}, apps: [], bookmarks: [{ node: tree(remote)[0].children[0] }] };
-  let tag = '"v2"', changeAtPut = false, activeWrites = 0, peakWrites = 0;
+  let tag = initialTag, changeAtPut = false, activeWrites = 0, peakWrites = 0;
   let sequence = 0, childReads = 0;
   function find(id, nodes = roots) {
     for (const node of nodes) {
@@ -58,6 +58,9 @@ function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200 } = {
     if (method === 'PROPFIND') return response(probeStatus, '');
     if (method !== 'PUT') throw Error(method);
     if (url.endsWith('/main.json')) {
+      if (rejectConditionalPut && (headers['If-Match'] || headers['If-Unmodified-Since'] || headers['If-None-Match'])) {
+        return response(412);
+      }
       if (changeAtPut) tag = '"changed"';
       if (headers['If-Match'] && headers['If-Match'] !== tag) return response(412);
       activeWrites++;
@@ -221,4 +224,37 @@ test('a failed create during restore leaves the original bookmarks in place', as
   await assert.rejects(f.sync.resolveConflict('remote', pending.info.revision), /create unavailable/);
   assert.equal(f.bar.children.length, 10);
   assert.equal(f.bar.children[0].title, 'Page 0');
+});
+
+test('force upload overwrites unconditionally without sending precondition headers', async () => {
+  const f = fixture({ local: 6, remote: 2, rejectConditionalPut: true });
+  f.race();
+  const res = await f.sync.upload();
+  assert.equal(res.bookmarkCount, 6);
+  assert.equal(f.remote().bookmarkCount, 6);
+  const puts = f.requests.filter(r => r.method === 'PUT' && r.url.endsWith('/main.json'));
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].headers['If-Match'], undefined);
+  assert.equal(puts[0].headers['If-Unmodified-Since'], undefined);
+  assert.equal(puts[0].headers['If-None-Match'], undefined);
+});
+
+test('servers that falsely return 412 for conditional PUT fall back when remote is unchanged', async () => {
+  const f = fixture({ local: 7, remote: 2, options: { direction: 'up' }, rejectConditionalPut: true });
+  const res = await f.sync.smartSync();
+  assert.equal(res.action, 'uploaded');
+  assert.equal(f.remote().bookmarkCount, 7);
+  const puts = f.requests.filter(r => r.method === 'PUT' && r.url.endsWith('/main.json'));
+  assert.equal(puts.length, 2);
+  assert.equal(puts[0].headers['If-Match'], '"v2"');
+  assert.equal(puts[1].headers['If-Match'], undefined);
+});
+
+test('unquoted server ETags are quoted in If-Match headers', async () => {
+  const f = fixture({ local: 4, remote: 2, options: { direction: 'up' }, initialTag: 'bare-etag-123' });
+  const orig = f.requests;
+  const res = await f.sync.smartSync();
+  assert.equal(res.action, 'uploaded');
+  const firstPut = orig.find(r => r.method === 'PUT' && r.url.endsWith('/main.json'));
+  assert.equal(firstPut.headers['If-Match'], '"bare-etag-123"');
 });
