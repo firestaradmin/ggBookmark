@@ -16,13 +16,13 @@ function tree(count) {
   return [folder('0', '', [folder('1', 'Bookmarks bar', leaves)])];
 }
 
-function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200, initialTag = '"v2"', rejectConditionalPut = false } = {}) {
+function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200, initialTag = '"v2"', rejectConditionalPut = false, omitGetValidators = false, driftHeadTag = false } = {}) {
   const roots = tree(local);
   const bar = roots[0].children[0];
   const stored = { settings: { sync: { server: 'https://dav.invalid', filename: 'main.json', ...options } }, apps: [] };
   const requests = [];
   let remoteConfig = { version: '1.8.2', settings: {}, apps: [], bookmarks: [{ node: tree(remote)[0].children[0] }] };
-  let tag = initialTag, changeAtPut = false, activeWrites = 0, peakWrites = 0;
+  let tag = initialTag, changeAtPut = false, activeWrites = 0, peakWrites = 0, headCount = 0;
   let sequence = 0, childReads = 0;
   function find(id, nodes = roots) {
     for (const node of nodes) {
@@ -50,11 +50,11 @@ function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200, init
     get: async () => structuredClone(stored),
     set: async values => Object.assign(stored, structuredClone(values))
   };
-  const response = (status, data) => new Response(data, { status, headers: { ETag: tag } });
+  const response = (status, data, customTag = tag) => new Response(data, { status, headers: customTag ? { ETag: customTag } : {} });
   async function fetch(url, { method, headers, body }) {
     requests.push({ method, url, headers });
-    if (method === 'GET') return response(200, JSON.stringify(remoteConfig));
-    if (method === 'HEAD') return response(probeStatus);
+    if (method === 'GET') return response(200, JSON.stringify(remoteConfig), omitGetValidators ? '' : tag);
+    if (method === 'HEAD') return response(probeStatus, undefined, driftHeadTag ? `"drift-${++headCount}"` : tag);
     if (method === 'PROPFIND') return response(probeStatus, '');
     if (method !== 'PUT') throw Error(method);
     if (url.endsWith('/main.json')) {
@@ -80,7 +80,7 @@ function fixture({ local = 10, remote = 2, options = {}, probeStatus = 200, init
   } } };
   function instance() {
     const GG = { api: { bookmarks, storage } };
-    const context = vm.createContext({ window: { GG }, navigator, fetch, console });
+    const context = vm.createContext({ window: { GG }, navigator, fetch, console, TextEncoder, crypto });
     for (const name of ['store', 'card-bookmarks', 'sync']) {
       vm.runInContext(fs.readFileSync(path.join(__dirname, '../lib', name + '.js'), 'utf8'), context);
     }
@@ -257,4 +257,29 @@ test('unquoted server ETags are quoted in If-Match headers', async () => {
   assert.equal(res.action, 'uploaded');
   const firstPut = orig.find(r => r.method === 'PUT' && r.url.endsWith('/main.json'));
   assert.equal(firstPut.headers['If-Match'], '"bare-etag-123"');
+});
+
+test('download records probe validators so a subsequent local edit uploads instead of conflicting', async () => {
+  const f = fixture({ local: 0, remote: 3, omitGetValidators: true });
+  assert.equal((await f.sync.smartSync()).action, 'downloaded');
+  assert.equal(f.stored.settings.lastRemoteETag, '"v2"');
+  await f.bookmarks.create({ parentId: '1', title: 'New local', url: 'https://example.invalid/new' });
+  const next = await f.sync.smartSync();
+  assert.equal(next.action, 'uploaded');
+  assert.equal(f.remote().bookmarkCount, 4);
+});
+
+test('drifting remote ETag with identical content does not trigger false conflict', async () => {
+  const f = fixture({ local: 0, remote: 3, driftHeadTag: true, rejectConditionalPut: true });
+  assert.equal((await f.sync.smartSync()).action, 'downloaded');
+  // Unchanged local + drifting HEAD ETag => in-sync
+  assert.equal((await f.sync.checkStatus()).status, 'in-sync');
+  assert.equal((await f.sync.smartSync()).action, 'in-sync');
+  // Local edit + drifting HEAD ETag => local-newer and uploads cleanly
+  await f.bookmarks.create({ parentId: '1', title: 'Edited', url: 'https://example.invalid/edit' });
+  assert.equal((await f.sync.checkStatus()).status, 'local-newer');
+  // Drift stops before final upload or falls back cleanly
+  const up = await f.sync.smartSync();
+  assert.equal(up.action, 'uploaded');
+  assert.equal(f.remote().bookmarkCount, 4);
 });

@@ -85,8 +85,8 @@
     // 同步元数据字段永远以最新 storage 为准，不被页面内存/本次编辑覆盖
     // 注意：lastLocalChangeAt 由保存动作本身标记（表示“本地改了，需要上传”），
     // 不应在此被强制保留回 storage 旧值，否则设置更改后无法触发上传。
-    for (const k of ['lastSyncAt', 'lastRemoteModified', 'lastRemoteETag', 'lastSyncedFingerprint', 'configVersion']) {
-      const strDefault = (k === 'lastSyncedFingerprint' || k === 'lastRemoteETag');
+    for (const k of ['lastSyncAt', 'lastRemoteModified', 'lastRemoteETag', 'lastRemoteHash', 'lastSyncedFingerprint', 'configVersion']) {
+      const strDefault = (k === 'lastSyncedFingerprint' || k === 'lastRemoteETag' || k === 'lastRemoteHash');
       merged[k] = ls[k] || (strDefault ? '' : 0);
     }
     state.settings = merged;
@@ -233,7 +233,7 @@
   }
 
   // 同步引擎自动维护的元数据字段——它们的变化不代表用户真正修改了设置，不应触发「设置更改时」同步。
-  const SYNC_META_KEYS = ['lastSyncAt', 'lastLocalChangeAt', 'lastRemoteModified', 'lastRemoteETag', 'lastSyncedFingerprint', 'configVersion'];
+  const SYNC_META_KEYS = ['lastSyncAt', 'lastLocalChangeAt', 'lastRemoteModified', 'lastRemoteETag', 'lastRemoteHash', 'lastSyncedFingerprint', 'configVersion'];
   // 比较两份设置，忽略同步元数据字段，判断实质内容是否变化。
   function settingsSubstantiallyChanged(prev, next) {
     // 两边都用默认值补齐，避免因默认值字段差异导致误判
