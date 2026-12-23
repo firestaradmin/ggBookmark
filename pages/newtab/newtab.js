@@ -2063,6 +2063,20 @@
         menu.appendChild(button);
       };
       add('编辑书签', 'settings', () => editBookmark(bookmark));
+      const pinIndex = () => state.pinned.findIndex(pin => pin.url === bookmark.url);
+      if (pinIndex() === -1) {
+        add('置顶', 'target', () => {
+          addPin(bookmark.url, bookmark.title);
+          GG.toast.show('已添加到置顶', 'success');
+        });
+      } else {
+        add('取消置顶', 'backspace', () => {
+          const index = pinIndex();
+          if (index === -1) return;
+          removePin(index);
+          GG.toast.show('已取消置顶', 'success');
+        });
+      }
       add('删除书签', 'trash', async () => {
         if (!confirm(`确定删除书签“${bookmark.title || bookmark.url}”？`)) return;
         try {
